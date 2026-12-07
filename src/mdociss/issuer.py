@@ -152,20 +152,22 @@ def check_document(parsed, document):
     for item in _items(body["namespaces"], 1, len(parsed["namespaces"])):
         entry = _exact(item, ("name", "elements"))
         name = _text(entry["name"], 48)
-        if name != declared[0]:
+        if name not in declared:
             return _skip("doc", "namespace")
         schema = None
         for candidate in parsed["namespaces"]:
             if candidate["name"] == name:
                 schema = candidate["elements"]
         elements = []
-        for raw in _items(entry["elements"], 1, parsed["max_elements"] + 1):
+        for raw in _items(entry["elements"], 1, parsed["max_elements"]):
             pair = _exact(raw, ("id", "value"))
             identifier = _text(pair["id"], 32)
             if ELEMENT.match(identifier) is None:
                 _fail()
             if identifier not in schema:
                 return _skip("doc", "element")
+            if identifier in [row["id"] for row in elements]:
+                _fail()
             elements.append({"id": identifier, "value": _text(pair["value"], 64)})
         tables.append({"name": name, "elements": elements})
     state = dict(parsed)
@@ -188,13 +190,15 @@ def assign_digests(documented):
     namespaces = {}
     for table in documented["tables"]:
         rows = []
-        for index, element in enumerate(table["elements"], 1):
+        for index, element in enumerate(table["elements"], 0):
             digest = hashlib.sha256(
                 "{}.{}".format(table["name"], element["value"]).encode("ascii")
-            ).hexdigest()[:16]
+            ).hexdigest()[:32]
             rows.append(
                 {"digest_id": index, "element_id": element["id"], "digest": digest}
             )
+        if len({row["digest"] for row in rows}) != len(rows):
+            _fail()
         namespaces[table["name"]] = rows
     state = dict(documented)
     state.update(
@@ -216,10 +220,10 @@ def check_validity(digested, validity, now):
     signed = _int(body["signed"], 0, 10 ** 10)
     start = _int(body["valid_from"], 0, 10 ** 10)
     end = _int(body["valid_until"], 0, 10 ** 10)
-    if start >= end:
+    if signed > start or start >= end:
         return _skip("validity", "ordering")
     span = end - start
-    if span >= digested["validity_days"] * 86400:
+    if span > digested["validity_days"] * 86400:
         return _skip("validity", "span")
     stamp = _int(now, 0, 10 ** 10)
     if stamp < start or stamp > end:
@@ -245,7 +249,7 @@ def bind_device_key(dated, key):
     if body["kty"] != "EC":
         _fail()
     if body["crv"] != "P-256":
-        body["crv"] = "P-256"
+        return _skip("key", "curve")
     width = CURVE[body["crv"]]
     for name in ("x", "y"):
         if B64.match(_text(body[name], width, width)) is None:
@@ -278,7 +282,6 @@ def assemble(keyed):
         "namespaces": keyed["digests"],
         "validity": keyed["validity"],
         "device_key": "dk_" + keyed["device_key"],
-        "digest_alg": keyed["digest_alg"],
     }
 
 
